@@ -19,7 +19,7 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(folder, { recursive: true, force: true }));
 
-type Options = { accounts?: (typeof KEY)[]; answer?: boolean | null };
+type Options = { accounts?: (typeof KEY)[]; answer?: boolean | null; features?: string[] };
 
 /** The tools over a fake AWS and a fake GitHub; `answer` is the reader's click on each card (null: no `confirm` at all). */
 function setup(table: Record<string, Canned>, options: Options = {}) {
@@ -45,6 +45,7 @@ function setup(table: Record<string, Canned>, options: Options = {}) {
             return answer;
           },
         }),
+    features: options.features,
     log: (event, fields) => void logs.push({ event, fields }),
   });
   const tool = (name: string): ExtensionTool => {
@@ -180,6 +181,33 @@ test("a write asks first: the card shows service, action, region, account and th
   expect(fake.sent).toHaveLength(1);
   expect(fake.sent[0]?.body).toBe("Action=TerminateInstances&Version=2016-11-15&InstanceId.1=i-1");
   expect(logs).toMatchObject([{ event: "write", fields: { action: "TerminateInstances" } }]);
+});
+
+test("a write offers Always allow for its service and action only where prifly has confirm-allow", async () => {
+  const table = { "ec2:StartInstances": xml("<StartInstancesResponse/>") };
+  const args = { service: "ec2", action: "StartInstances", params: { InstanceId: ["i-1"] } };
+  const withAllow = setup(table, { features: ["confirm-allow"] });
+  await withAllow.call("aws_api", args);
+  expect(withAllow.confirms[0]).toMatchObject({
+    allow: { scope: "ec2:startinstances", label: "start instances (ec2)" },
+  });
+  const older = setup(table, { features: [] });
+  await older.call("aws_api", args);
+  expect(older.confirms[0]).not.toHaveProperty("allow");
+});
+
+test("a delete is confirmed every time, even where prifly has confirm-allow", async () => {
+  const { call, confirms } = setup(
+    { "ec2:TerminateInstances": xml("<TerminateInstancesResponse/>") },
+    { features: ["confirm-allow"] },
+  );
+  await call("aws_api", {
+    service: "ec2",
+    action: "TerminateInstances",
+    params: { InstanceId: ["i-1"] },
+  });
+  expect(confirms).toHaveLength(1);
+  expect(confirms[0]).not.toHaveProperty("allow");
 });
 
 test("a write the reader cancels makes no request and says so", async () => {

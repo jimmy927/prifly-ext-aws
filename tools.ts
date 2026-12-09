@@ -10,6 +10,7 @@
 import type { ConfirmSpec, ExtensionTool } from "@prifly/extension-api";
 import { type Accounts, failure, parseAccount } from "./accounts";
 import { judge, redact } from "./allowlist";
+import { type Allow, allowFor, humanAction } from "./always-allow";
 import { type AwsRequest, AwsUsageError, DEFAULT_REGION, type Params } from "./aws";
 import type { CostEntry, CostStore } from "./cost";
 import { createKeyTool } from "./create-key";
@@ -110,6 +111,8 @@ export type Deps = {
   cost: CostStore;
   /** `api.confirm`; absent on a prifly too old to ask, where every write is not done. */
   confirm?: (spec: ConfirmSpec) => Promise<boolean>;
+  /** `api.features`: an "Always allow" button is offered only where it includes "confirm-allow". */
+  features?: readonly string[] | undefined;
   log: (event: string, fields: Record<string, string | number | boolean | null>) => void;
   /** `api.vault.file` where prifly has "vault-file-values"; undefined where it does not. */
   file?: VaultFile | undefined;
@@ -208,18 +211,6 @@ function callOf(args: Record<string, unknown>): Call {
   };
 }
 
-/** "CreateBucket" -> "create bucket"; "DBInstance" runs stay together ("describe DB instances"). */
-export function humanAction(action: string): string {
-  return action
-    .replace(/([a-z0-9])([A-Z])/g, "$1 $2")
-    .replace(/([A-Z]+)([A-Z][a-z])/g, "$1 $2")
-    .replace(/[-_]+/g, " ")
-    .trim()
-    .split(" ")
-    .map((word, i) => (i === 0 || !/^[A-Z]{2,}$/.test(word) ? word.toLowerCase() : word))
-    .join(" ");
-}
-
 /** The params that name what an action is about, most telling first. */
 const TARGET_KEYS = [
   "Name",
@@ -305,6 +296,22 @@ export function confirmSpec(call: Call, account: string, request: AwsRequest): C
   };
 }
 
+/** `ConfirmSpec.allow` came after the extension-api version this extension builds on. */
+type AllowableConfirmSpec = ConfirmSpec & { allow?: Allow };
+
+/** The write's card, with an "Always allow" button where prifly draws one and the write may have it. */
+function writeCard(
+  deps: Deps,
+  call: Call,
+  account: string,
+  request: AwsRequest,
+): AllowableConfirmSpec {
+  const card = confirmSpec(call, account, request);
+  if (deps.features?.includes("confirm-allow") !== true) return card;
+  const allow = allowFor(call.service, call.action, request.method);
+  return allow === undefined ? card : { ...card, allow };
+}
+
 export const CANCELLED = "Not done: you cancelled";
 const CANNOT_ASK =
   "Not done: this prifly cannot show a confirm card, so aws_api makes no write. Ask the reader to update prifly.";
@@ -337,7 +344,7 @@ async function apiCall(deps: Deps, args: Record<string, unknown>): Promise<strin
   // A backstop for REST models: a PUT, DELETE or PATCH changes something, whatever its name.
   const write = verdict.kind === "write" || ["PUT", "DELETE", "PATCH"].includes(request.method);
   if (write) {
-    const refusal = await confirmed(deps, confirmSpec(call, account, request));
+    const refusal = await confirmed(deps, writeCard(deps, call, account, request));
     if (refusal !== null) {
       deps.log("write_not_done", { service: call.service, action: call.action, why: refusal });
       return refusal;

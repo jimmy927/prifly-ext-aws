@@ -34,6 +34,7 @@ export function activate(api: ExtensionApi): () => void {
       accounts,
       cost,
       ...(confirm === undefined ? {} : { confirm }),
+      features: api.features,
       file: vaultFileOf(api),
       log: (event, fields) => api.log(event, fields),
     }),
